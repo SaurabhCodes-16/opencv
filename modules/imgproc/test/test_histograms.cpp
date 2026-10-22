@@ -2185,5 +2185,89 @@ TEST_P(Imgproc_Hist_CompareSparseChiSquare, accuracy)
 INSTANTIATE_TEST_CASE_P(Imgproc, Imgproc_Hist_CompareSparseChiSquare,
                        testing::Combine(testing::Values(2, 3), testing::Bool()));
 
+TEST(Imgproc_CompareHist, sparse_correlation_constant_large_bins)
+{
+    const int size = 127;
+    SparseMat histogram(1, &size, CV_32F);
+    for (int i = 0; i < size; ++i)
+        histogram.ref<float>(i) = 1e10f;
+
+    EXPECT_DOUBLE_EQ(1.0, compareHist(histogram, histogram, HISTCMP_CORREL));
+}
+
+TEST(Imgproc_CompareHist, sparse_correlation_large_offset)
+{
+    const int size = 127;
+    SparseMat first(1, &size, CV_32F), second(1, &size, CV_32F);
+    for (int i = 0; i < size; ++i)
+    {
+        first.ref<float>(i) = 1e10f + 4096.f * (i % 3);
+        second.ref<float>(i) = 1e10f - 4096.f * (i % 3);
+    }
+
+    EXPECT_NEAR(-1.0, compareHist(first, second, HISTCMP_CORREL), 1e-10);
+    EXPECT_NEAR(-1.0, compareHist(second, first, HISTCMP_CORREL), 1e-10);
+}
+
+TEST(Imgproc_CompareHist, sparse_correlation_large_offset_nontrivial)
+{
+    const int size = 126;
+    SparseMat first(1, &size, CV_32F), second(1, &size, CV_32F);
+    for (int i = 0; i < size; ++i)
+    {
+        first.ref<float>(i) = 1e10f + 4096.f * (i % 3);
+        second.ref<float>(i) = 1e10f + 4096.f * ((i + 1) % 3);
+    }
+
+    // The three equally frequent pairs are (0, 1), (1, 2), (2, 0).
+    // Adding the same large offset does not change their correlation of -0.5.
+    EXPECT_NEAR(-0.5, compareHist(first, second, HISTCMP_CORREL), 1e-10);
+    EXPECT_NEAR(-0.5, compareHist(second, first, HISTCMP_CORREL), 1e-10);
+}
+
+TEST(Imgproc_CompareHist, sparse_correlation_implicit_zero_bins)
+{
+    const int size = 1000000000;
+    SparseMat first(1, &size, CV_32F), second(1, &size, CV_32F);
+    first.ref<float>(3) = 1e10f;
+    first.ref<float>(size - 1) = 2e10f;
+    second.ref<float>(3) = 2e10f;
+    second.ref<float>(size - 1) = 4e10f;
+
+    EXPECT_NEAR(1.0, compareHist(first, second, HISTCMP_CORREL), 1e-12);
+    EXPECT_EQ(size_t(2), first.nzcount());
+    EXPECT_EQ(size_t(2), second.nzcount());
+}
+
+TEST(Imgproc_CompareHist, sparse_correlation_constant_against_partial_support)
+{
+    const int size = 127;
+    SparseMat constant(1, &size, CV_32F), partial(1, &size, CV_32F);
+    for (int i = 0; i < size; ++i)
+        constant.ref<float>(i) = 1e10f;
+    partial.ref<float>(3) = 2e10f;
+    partial.ref<float>(size - 1) = 4e10f;
+    partial.ref<float>(7) = 0.f; // Explicit zeros are stored bins too.
+
+    EXPECT_DOUBLE_EQ(1.0, compareHist(constant, partial, HISTCMP_CORREL));
+    EXPECT_DOUBLE_EQ(1.0, compareHist(partial, constant, HISTCMP_CORREL));
+    EXPECT_EQ(size_t(127), constant.nzcount());
+    EXPECT_EQ(size_t(3), partial.nzcount());
+}
+
+TEST(Imgproc_CompareHist, sparse_correlation_empty_against_large_support)
+{
+    const int size = 1000000000;
+    SparseMat empty(1, &size, CV_32F), partial(1, &size, CV_32F);
+    partial.ref<float>(3) = 2e10f;
+    partial.ref<float>(size - 1) = 4e10f;
+
+    EXPECT_DOUBLE_EQ(1.0, compareHist(empty, partial, HISTCMP_CORREL));
+    EXPECT_DOUBLE_EQ(1.0, compareHist(partial, empty, HISTCMP_CORREL));
+    EXPECT_DOUBLE_EQ(1.0, compareHist(empty, empty, HISTCMP_CORREL));
+    EXPECT_EQ(size_t(0), empty.nzcount());
+    EXPECT_EQ(size_t(2), partial.nzcount());
+}
+
 }} // namespace
 /* End Of File */

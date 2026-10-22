@@ -2212,7 +2212,67 @@ double cv::compareHist( const SparseMat& H1, const SparseMat& H2, int method )
             total *= H1.size(i);
         double scale = 1./total;
         double num = s12 - s1*s2*scale;
-        double denom2 = (s11 - s1*s1*scale)*(s22 - s2*s2*scale);
+        double variance1 = s11 - s1*s1*scale;
+        double variance2 = s22 - s2*s2*scale;
+        // SparseMat can also store nearly constant, fully populated histograms.
+        // Recompute ill-conditioned moments about nearby centers instead of
+        // subtracting almost equal sums of squares. Keep the usual sparse path
+        // unless cancellation would lose roughly half the double significand.
+        const double cancellationThreshold = std::sqrt(DBL_EPSILON);
+        if (variance1 <= cancellationThreshold*s11 ||
+            variance2 <= cancellationThreshold*s22)
+        {
+            // A stored value is an exact center for a constant full histogram.
+            const double mean1 = static_cast<size_t>(N1) == total && N1 > 0
+                ? PH1->begin().value<float>() : s1*scale;
+            const double mean2 = static_cast<size_t>(N2) == total && N2 > 0
+                ? PH2->begin().value<float>() : s2*scale;
+            variance1 = variance2 = num = 0;
+            double residual1 = 0, residual2 = 0;
+            size_t remaining = total;
+            const auto accumulate = [&](double value1, double value2)
+            {
+                const double delta1 = value1 - mean1;
+                const double delta2 = value2 - mean2;
+                variance1 += delta1*delta1;
+                variance2 += delta2*delta2;
+                num += delta1*delta2;
+                residual1 += delta1;
+                residual2 += delta2;
+                --remaining;
+            };
+
+            // Visit the union of stored bins, including explicitly stored zeros.
+            it = PH1->begin();
+            for (i = 0; i < N1; ++i, ++it)
+            {
+                const SparseMat::Node* node = it.node();
+                const float* value2 = PH2->find<float>(node->idx, (size_t*)&node->hashval);
+                accumulate(it.value<float>(), value2 ? *value2 : 0.);
+            }
+            // If PH1 stores every bin, the first pass already visited the union.
+            if (static_cast<size_t>(N1) < total)
+            {
+                it = PH2->begin();
+                for (i = 0; i < N2; ++i, ++it)
+                {
+                    const SparseMat::Node* node = it.node();
+                    if (!PH1->find<float>(node->idx, (size_t*)&node->hashval))
+                        accumulate(0., it.value<float>());
+                }
+            }
+
+            // All other bins are (0, 0); account for them without densifying.
+            variance1 += remaining*mean1*mean1;
+            variance2 += remaining*mean2*mean2;
+            num += remaining*mean1*mean2;
+            residual1 -= remaining*mean1;
+            residual2 -= remaining*mean2;
+            variance1 = std::max(variance1 - residual1*residual1*scale, 0.);
+            variance2 = std::max(variance2 - residual2*residual2*scale, 0.);
+            num -= residual1*residual2*scale;
+        }
+        double denom2 = variance1*variance2;
         result = std::abs(denom2) > DBL_EPSILON ? num/std::sqrt(denom2) : 1.;
     }
     else if( method == CV_COMP_INTERSECT )
